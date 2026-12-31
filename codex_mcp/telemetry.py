@@ -42,9 +42,20 @@ class TelemetryStore:
     MAX_RECORD_BYTES = 32 * 1024
 
     @staticmethod
+    def _read_int_env(name: str, default: int, *, minimum: int = 1) -> int:
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            return default
+        try:
+            return max(minimum, int(raw))
+        except ValueError:
+            return default
+
+    @staticmethod
     def _compact_record(
         record: dict[str, Any], *, max_changed_files: int = 50, max_summary: int = 600,
         max_prompt: int = 500, max_diff: int = 1500, max_steps: int = 8,
+        max_step_detail: int = 400,
     ) -> dict[str, Any]:
         compact = dict(record)
         files = record.get("changed_files")
@@ -63,7 +74,7 @@ class TelemetryStore:
             for step in steps[max(0, len(steps) - max_steps):]:
                 if isinstance(step, dict):
                     step = dict(step)
-                    for key, limit in (("label", 240), ("detail", 400)):
+                    for key, limit in (("label", 240), ("detail", max_step_detail)):
                         if isinstance(step.get(key), str):
                             step[key] = step[key][:limit]
                 compact["steps"].append(step)
@@ -76,6 +87,10 @@ class TelemetryStore:
         )
         self.enabled = os.environ.get("CODEX_TELEMETRY", "1").lower() not in {"0", "false", "no"}
         self.include_content = os.environ.get("CODEX_TELEMETRY_CONTENT", "1").lower() not in {"0", "false", "no"}
+        self.max_prompt_chars = self._read_int_env("CODEX_TELEMETRY_PROMPT_LIMIT", 240)
+        self.max_summary_chars = self._read_int_env("CODEX_TELEMETRY_SUMMARY_LIMIT", 600)
+        self.max_step_detail_chars = self._read_int_env("CODEX_TELEMETRY_STEP_DETAIL_LIMIT", 1200)
+        self.max_steps = self._read_int_env("CODEX_TELEMETRY_MAX_STEPS", 12)
         self._lock = threading.Lock()
         self._active: dict[str, dict[str, Any]] = {}
         self._cached_sig: tuple[int, int] | None = None
@@ -117,7 +132,7 @@ class TelemetryStore:
             "sandbox": sandbox,
             "cwd": cwd,
             "thread_id": thread_id,
-            "prompt_preview": (prompt or "")[:240] if self.include_content else "",
+            "prompt_preview": (prompt or "")[:self.max_prompt_chars] if self.include_content else "",
             "progress_note": "initializing",
             "steps": [],
         }
@@ -168,7 +183,7 @@ class TelemetryStore:
         step = {"ts": timestamp.isoformat(timespec="seconds"),
                 "kind": kind, "label": label, "state": state}
         if detail is not None:
-            step["detail"] = detail.strip()[:1200]
+            step["detail"] = detail.strip()[:self.max_step_detail_chars]
         with self._lock:
             entry = self._active.get(call_id)
             if entry is None:
@@ -177,7 +192,7 @@ class TelemetryStore:
             steps = entry["steps"]
             step.update(event=entry.get("event"), seq=entry.get("seq"))
             steps.append(step)
-            del steps[:-12]
+            del steps[:-self.max_steps]
             entry["progress_note"] = label
             return dict(step)
 
@@ -227,13 +242,20 @@ class TelemetryStore:
                 "token_usage": token_usage,
                 "tool_calls_count": int(tool_calls_count or 0),
                 "prompt_preview": active.get("prompt_preview") or "",
-                "summary_preview": (summary_preview or "")[:600] if self.include_content else "",
+                "summary_preview": (summary_preview or "")[:self.max_summary_chars] if self.include_content else "",
                 "steps": active.get("steps") or [],
                 "changed_files": changed_files or [],
                 "diff_stat": (diff_stat or "")[:1500],
                 "error": error,
             }
-            record = self._compact_record(record, max_changed_files=self.MAX_CHANGED_FILES)
+            record = self._compact_record(
+                record,
+                max_changed_files=self.MAX_CHANGED_FILES,
+                max_prompt=max(500, self.max_prompt_chars),
+                max_summary=max(600, self.max_summary_chars),
+                max_steps=max(8, self.max_steps) if os.environ.get("CODEX_TELEMETRY_MAX_STEPS") else 8,
+                max_step_detail=max(400, self.max_step_detail_chars) if os.environ.get("CODEX_TELEMETRY_STEP_DETAIL_LIMIT") else 400,
+            )
             self._append_record_locked(record)
         return record
 

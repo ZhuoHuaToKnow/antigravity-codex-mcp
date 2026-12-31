@@ -1054,7 +1054,11 @@ class CodexAppServerClient:
         effective_model = model or meta.get("model")
         effective_effort = reasoning_effort or meta.get("reasoning_effort")
         effective_sandbox = meta.get("sandbox")
-        sandbox_type = {"read-only": "readOnly", "workspace-write": "workspaceWrite"}[sandbox]
+        sandbox_type = {
+            "read-only": "readOnly",
+            "workspace-write": "workspaceWrite",
+            "danger-full-access": "dangerFullAccess",
+        }[sandbox]
 
         event_queue: Queue[dict[str, Any] | None] = Queue()
         with self._state_lock:
@@ -1071,9 +1075,12 @@ class CodexAppServerClient:
                 "input": [{"type": "text", "text": prompt}],
             }
             if thread_id or cwd != meta.get("cwd") or effective_sandbox not in {sandbox, sandbox_type}:
-                policy = {"type": sandbox_type, "networkAccess": False}
-                if sandbox_type == "workspaceWrite":
-                    policy.update(writableRoots=[], excludeTmpdirEnvVar=False, excludeSlashTmp=False)
+                if sandbox_type == "dangerFullAccess":
+                    policy: dict[str, Any] = {"type": "dangerFullAccess"}
+                else:
+                    policy = {"type": sandbox_type, "networkAccess": False}
+                    if sandbox_type == "workspaceWrite":
+                        policy.update(writableRoots=[], excludeTmpdirEnvVar=False, excludeSlashTmp=False)
                 turn_params.update(sandboxPolicy=policy, cwd=cwd, approvalPolicy="never")
             if model:
                 turn_params["model"] = model
@@ -1165,7 +1172,29 @@ class CodexAppServerClient:
                                 progress_label = label
                     elif item_type == "commandExecution" and item.get("command"):
                         label = "$ " + item["command"]
-                        detail = label
+                        parts = [label]
+                        if item.get("exitCode") is not None:
+                            parts.append(f"exit={item['exitCode']}")
+                        out_txt = item.get("aggregatedOutput") or item.get("output") or ""
+                        if isinstance(out_txt, str) and out_txt.strip():
+                            parts.append(out_txt.strip()[:1600])
+                        detail = "\n".join(parts)
+                    elif item_type in {"mcpToolCall", "dynamicToolCall"}:
+                        tool_lbl = item.get("tool") or item.get("name") or item_label
+                        srv_lbl = item.get("server")
+                        label = f"{srv_lbl}.{tool_lbl}" if srv_lbl else str(tool_lbl)
+                        args_val = item.get("arguments")
+                        if args_val:
+                            detail = (
+                                json.dumps(args_val, ensure_ascii=False)[:1200]
+                                if not isinstance(args_val, str)
+                                else args_val[:1200]
+                            )
+                    elif item_type == "webSearch":
+                        query = item.get("query") or ""
+                        if query:
+                            label = f"Search: {query}"
+                            detail = query
                     elif item_type == "reasoning":
                         parts = []
                         for field in ("summary", "content"):
@@ -1290,7 +1319,7 @@ class CodexAppServerClient:
             cwd=cwd, session_key=session_key,
         )
         route = self.providers.resolve_route(model, thread_id)
-        if route is not None and sandbox == "workspace-write" and not self.settings.get_bool("allow_external_workspace_write", True):
+        if route is not None and sandbox in {"workspace-write", "danger-full-access"} and not self.settings.get_bool("allow_external_workspace_write", True):
             raise ValueError("Third-party workspace-write is disabled in Settings (allow_external_workspace_write).")
         wait_sec = _resolve_sync_wait(sync_wait_sec)
         if deadline is None:
@@ -1321,19 +1350,19 @@ class CodexAppServerClient:
             cwd=cwd, session_key=session_key,
         )
         route = self.providers.resolve_route(model, thread_id)
-        if route is not None and sandbox == "workspace-write" and not self.settings.get_bool("allow_external_workspace_write", True):
+        if route is not None and sandbox in {"workspace-write", "danger-full-access"} and not self.settings.get_bool("allow_external_workspace_write", True):
             raise ValueError("Third-party workspace-write is disabled in Settings (allow_external_workspace_write).")
         explicit_cwd = bool(isinstance(cwd, str) and cwd.strip())
         if cwd is None:
-            if sandbox == "workspace-write":
-                raise ValueError("cwd is required when sandbox is 'workspace-write'")
+            if sandbox in {"workspace-write", "danger-full-access"}:
+                raise ValueError(f"cwd is required when sandbox is '{sandbox}'")
             if sandbox == "read-only":
                 cwd = self._get_ask_cwd()
         job, _, _ = self._launch_job(
             mode="task", tool="codex_start_task", prompt=prompt, cwd=cwd, sandbox=sandbox,
             model=model, reasoning_effort=reasoning_effort, thread_id=thread_id, session_key=session_key,
             timeout_sec=_resolve_timeout(timeout_sec, 1800.0),
-            external_route=route, enable_tools=(sandbox == "workspace-write" or explicit_cwd),
+            external_route=route, enable_tools=(sandbox in {"workspace-write", "danger-full-access"} or explicit_cwd),
         )
         with self._state_lock:
             return {
@@ -1351,8 +1380,8 @@ class CodexAppServerClient:
         external_route: tuple[dict[str, Any], str] | None = None,
         enable_tools: bool = False,
     ) -> tuple[dict[str, Any], threading.Event, object]:
-        if sandbox not in {"read-only", "workspace-write"}:
-            raise ValueError("sandbox must be 'read-only' or 'workspace-write'.")
+        if sandbox not in {"read-only", "workspace-write", "danger-full-access"}:
+            raise ValueError("sandbox must be 'read-only', 'workspace-write', or 'danger-full-access'.")
         if cwd is None or not os.path.isdir(cwd):
             raise ValueError(f"Working directory does not exist: {cwd}")
         defaults = read_codex_defaults()
@@ -1498,7 +1527,7 @@ class CodexAppServerClient:
             payload: dict[str, Any] | None = None
             try:
                 try:
-                    with self._workspace_lock(cwd, mode == "task" and sandbox == "workspace-write"), bind_turn() as (resolved_thread, auto_reused_session):
+                    with self._workspace_lock(cwd, mode == "task" and sandbox in {"workspace-write", "danger-full-access"}), bind_turn() as (resolved_thread, auto_reused_session):
                         if is_cancelled():
                             raise _JobCancelledError
                         self.telemetry.update_call(call_id, phase="connecting")

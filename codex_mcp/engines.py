@@ -52,7 +52,7 @@ class Engines:
     def compatible(self, turn: Turn, events: Events):
         provider, raw_id = turn.external
         c = self.client
-        if turn.sandbox == "workspace-write" and not c.settings.get_bool("allow_external_workspace_write", True):
+        if turn.sandbox in {"workspace-write", "danger-full-access"} and not c.settings.get_bool("allow_external_workspace_write", True):
             raise ValueError("Third-party workspace-write is disabled in Settings.")
         return c.providers.execute_ask(
             provider=provider, model_id=raw_id, prompt=turn.prompt, thread_id=turn.thread_id,
