@@ -192,7 +192,7 @@ _WRITE_TOOL_SCHEMAS: list[dict[str, Any]] = [
 
 def get_tool_schemas(sandbox: str, *, allow_run_command: bool = True) -> list[dict[str, Any]]:
     """Return OpenAI-compatible tool definitions allowed for the given sandbox."""
-    if sandbox == "workspace-write":
+    if sandbox in {"workspace-write", "danger-full-access"}:
         write_tools = [
             t for t in _WRITE_TOOL_SCHEMAS
             if allow_run_command or (t.get("function") or {}).get("name") != "run_command"
@@ -203,7 +203,7 @@ def get_tool_schemas(sandbox: str, *, allow_run_command: bool = True) -> list[di
 
 def build_agent_system_prompt(cwd: str, sandbox: str, *, allow_run_command: bool = True) -> str:
     """Build a concise system prompt describing workspace boundaries and tools."""
-    if sandbox == "workspace-write":
+    if sandbox in {"workspace-write", "danger-full-access"}:
         tools_line = (
             "Available tools: list_dir, read_file, search_files, write_file, edit_file, delete_file, run_command."
             if allow_run_command
@@ -646,7 +646,7 @@ def execute_workspace_tool(
     if not root.is_dir():
         return json.dumps({"error": f"Workspace does not exist: {cwd}"}), "plan", f"{name} failed"
 
-    if name in {"write_file", "edit_file", "delete_file", "run_command"} and sandbox != "workspace-write":
+    if name in {"write_file", "edit_file", "delete_file", "run_command"} and sandbox not in {"workspace-write", "danger-full-access"}:
         kind = "commandExecution" if name == "run_command" else "fileChange"
         return (
             json.dumps({"error": f"Tool '{name}' is blocked in sandbox='{sandbox}'."}),
