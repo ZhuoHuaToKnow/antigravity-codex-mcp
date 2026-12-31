@@ -135,7 +135,7 @@ def _build_tools(open_world_hint: bool | None = None) -> list[dict[str, Any]]:
                     },
                     "sandbox": {
                         "type": "string",
-                        "enum": ["workspace-write", "read-only"],
+                        "enum": ["workspace-write", "read-only", "danger-full-access"],
                         "default": "workspace-write",
                     },
                     "thread_id": {"type": "string", "description": "Optional existing thread_id for rework/follow-up."},
@@ -162,7 +162,7 @@ def _build_tools(open_world_hint: bool | None = None) -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "prompt": {"type": "string", "minLength": 1},
-                    "cwd": {"type": "string", "minLength": 1, "description": "Required for workspace-write. Optional for read-only."},
+                    "cwd": {"type": "string", "minLength": 1, "description": "Required for workspace-write / danger-full-access. Optional for read-only."},
                     "model": {"type": "string"},
                     "reasoning_effort": {
                         "type": "string",
@@ -170,7 +170,7 @@ def _build_tools(open_world_hint: bool | None = None) -> list[dict[str, Any]]:
                     },
                     "sandbox": {
                         "type": "string",
-                        "enum": ["workspace-write", "read-only"],
+                        "enum": ["workspace-write", "read-only", "danger-full-access"],
                         "default": "workspace-write",
                     },
                     "thread_id": {"type": "string"},

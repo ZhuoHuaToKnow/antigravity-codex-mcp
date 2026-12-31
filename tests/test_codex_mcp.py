@@ -2888,5 +2888,57 @@ class TestDomBridgeOptIn(unittest.TestCase):
         self.assertTrue(callable(local_bridge.start_local_bridge))
 
 
+class TestCoreEnhancements(unittest.TestCase):
+    def test_macos_chatgpt_bundled_codex_discovery(self):
+        from codex_mcp import discovery
+
+        bundled = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+        with (
+            mock.patch.object(discovery.sys, "platform", "darwin"),
+            mock.patch.object(discovery.shutil, "which", return_value=None),
+            mock.patch.object(discovery.os.path, "isfile", side_effect=lambda p: p == bundled),
+            mock.patch.dict(os.environ, {"CODEX_BIN": ""}, clear=False),
+        ):
+            self.assertEqual(discovery.find_codex_exe(), os.path.normpath(bundled))
+
+    def test_danger_full_access_option_preserves_workspace_write_default(self):
+        from codex_mcp import agent_tools
+
+        tools = {t["name"]: t for t in run_server._build_tools()}
+        for name in ("codex_run_task", "codex_start_task"):
+            sb = tools[name]["inputSchema"]["properties"]["sandbox"]
+            self.assertEqual(sb["default"], "workspace-write")
+            self.assertIn("danger-full-access", sb["enum"])
+        schemas = agent_tools.get_tool_schemas("danger-full-access")
+        tool_names = {s["function"]["name"] for s in schemas}
+        self.assertIn("write_file", tool_names)
+        self.assertIn("run_command", tool_names)
+
+    def test_telemetry_limits_configurable_via_env(self):
+        from codex_mcp.telemetry import TelemetryStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp) / "telemetry.jsonl"
+            env = {
+                "CODEX_TELEMETRY_PROMPT_LIMIT": "1000",
+                "CODEX_TELEMETRY_SUMMARY_LIMIT": "2000",
+                "CODEX_TELEMETRY_STEP_DETAIL_LIMIT": "1800",
+                "CODEX_TELEMETRY_MAX_STEPS": "20",
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                store = TelemetryStore(path=tpath)
+                cid = store.start_call(
+                    tool="codex_ask", model="gpt-6.2-sol", reasoning_effort="medium",
+                    sandbox="read-only", cwd=tmp, prompt="p" * 800,
+                )
+                for idx in range(18):
+                    store.record_step(cid, "tool", f"step-{idx}", detail="d" * 1500)
+                rec = store.finish_call(cid, status="completed", summary_preview="s" * 1500)
+            self.assertEqual(len(rec["prompt_preview"]), 800)
+            self.assertEqual(len(rec["summary_preview"]), 1500)
+            self.assertEqual(len(rec["steps"]), 18)
+            self.assertEqual(len(rec["steps"][-1]["detail"]), 1500)
+
+
 if __name__ == "__main__":
     unittest.main()
